@@ -1,0 +1,7 @@
+numpy>=1.24
+scipy>=1.10
+streamlit>=1.28
+
+# ffmpeg must be installed separately and be on PATH (system dependency, not pip).
+# Windows: download from https://ffmpeg.org/download.html (e.g. gyan.dev build),
+# extract, and add the bin folder to PATH, or run `winget install ffmpeg`.

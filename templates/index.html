@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Paste Phish Detector</title>
+  <style>
+    :root { --bg: #0f172a; --panel: #1e293b; --line: #334155; --text: #e2e8f0; --muted: #94a3b8; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--bg); color: var(--text); padding: 2rem 1rem;
+    }
+    main { max-width: 860px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 0.25rem; }
+    p.sub { color: var(--muted); margin: 0 0 1.5rem; font-size: 0.85rem; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin: 0.75rem 0 0.3rem; }
+    input[type="text"], textarea {
+      width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+      border-radius: 6px; padding: 0.6rem; font: inherit;
+    }
+    textarea { min-height: 220px; resize: vertical; }
+    .row { display: flex; gap: 1rem; }
+    .row > div { flex: 1; }
+    button {
+      margin-top: 1rem; background: #16a34a; color: #fff; border: 0; border-radius: 6px;
+      padding: 0.7rem 1.5rem; font: inherit; font-weight: 600; cursor: pointer;
+    }
+    button:disabled { background: var(--line); cursor: wait; }
+    .verdict { display: inline-block; padding: 0.35rem 0.9rem; border-radius: 999px; font-weight: 700; }
+    .verdict.High { background: #7f1d1d; color: #fecaca; }
+    .verdict.Medium { background: #713f12; color: #fde68a; }
+    .verdict.Low { background: #14532d; color: #bbf7d0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    .badge { font-size: 0.7rem; padding: 0.1rem 0.5rem; border-radius: 4px; }
+    .badge.yes { background: #7f1d1d; color: #fecaca; }
+    .badge.no { background: #14532d; color: #bbf7d0; }
+    .badge.err { background: #581c87; color: #e9d5ff; }
+    .err { color: #f87171; font-size: 0.85rem; }
+    .muted { color: var(--muted); }
+    pre.eml { white-space: pre-wrap; word-break: break-word; font-size: 0.75rem; max-height: 300px; overflow: auto; }
+    .hidden { display: none; }
+    details { margin-top: 0.5rem; }
+    summary { cursor: pointer; color: var(--muted); font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Paste Phish Detector</h1>
+  <p class="sub">Paste a raw email source (Gmail &rarr; &ldquo;Show original&rdquo; / Outlook &rarr; &ldquo;View message source&rdquo;) or just the email content. Analysis runs against the free Sublime EML Analyzer API.</p>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label for="subject">Subject (optional)</label>
+        <input type="text" id="subject" placeholder="e.g. Urgent: verify your account">
+      </div>
+      <div>
+        <label for="from">From (optional)</label>
+        <input type="text" id="from" placeholder="e.g. support@paypal-security.com">
+      </div>
+    </div>
+    <label for="email">Email content</label>
+    <textarea id="email" placeholder="Paste the full email source or the message body here..."></textarea>
+    <button id="analyze">Analyze</button>
+    <p id="status" class="muted" style="margin-top:0.75rem;"></p>
+  </div>
+
+  <div id="result" class="hidden">
+    <div class="card">
+      <div style="display:flex; align-items:center; gap:1rem; justify-content:space-between;">
+        <h2 style="margin:0; font-size:1rem;">Result</h2>
+        <span id="verdict" class="verdict"></span>
+      </div>
+      <p id="summary" class="muted" style="margin:0.5rem 0 0;"></p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 0.5rem; font-size:1rem;">Rule results</h2>
+      <table>
+        <thead><tr><th>Match</th><th>Severity</th><th>Rule</th><th>Detail</th></tr></thead>
+        <tbody id="rules"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Show the EML that was sent to the analyzer</summary>
+        <pre id="eml" class="eml"></pre>
+      </details>
+    </div>
+  </div>
+
+  <div id="error" class="card hidden"><p class="err" id="errorText"></p></div>
+
+  <script>
+    const btn = document.getElementById("analyze");
+    const status = document.getElementById("status");
+    const result = document.getElementById("result");
+    const errorBox = document.getElementById("error");
+    const errorText = document.getElementById("errorText");
+
+    btn.addEventListener("click", async () => {
+      const text = document.getElementById("email").value.trim();
+      if (!text) { status.textContent = "Paste an email first."; return; }
+
+      btn.disabled = true;
+      status.textContent = "Analyzing...";
+      errorBox.classList.add("hidden");
+      result.classList.add("hidden");
+
+      try {
+        const resp = await fetch("/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            subject: document.getElementById("subject").value,
+            from_addr: document.getElementById("from").value,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+
+        const verdict = document.getElementById("verdict");
+        verdict.textContent = data.verdict;
+        verdict.className = "verdict " + (data.verdict === "Likely phishing" ? "High"
+          : data.verdict === "Suspicious" ? "Medium" : "Low");
+
+        document.getElementById("summary").textContent =
+          data.matched_count + " of " + data.results.length + " rules matched.";
+        document.getElementById("eml").textContent = data.eml;
+
+        const tbody = document.getElementById("rules");
+        tbody.innerHTML = "";
+        for (const r of data.results) {
+          const tr = document.createElement("tr");
+          const matchTd = document.createElement("td");
+          if (r.success === false) {
+            matchTd.innerHTML = '<span class="badge err">ERR</span>';
+            matchTd.colSpan = 1;
+          } else {
+            matchTd.innerHTML = r.matched ? '<span class="badge yes">YES</span>'
+                                          : '<span class="badge no">no</span>';
+          }
+          const sevTd = document.createElement("td");
+          sevTd.textContent = r.severity || "";
+          sevTd.className = r.severity === "High" ? "err" : "";
+          const nameTd = document.createElement("td");
+          nameTd.textContent = r.name;
+          const detTd = document.createElement("td");
+          detTd.className = "muted";
+          detTd.textContent = r.error || (r.matched ? "matched" : "");
+          tr.append(matchTd, sevTd, nameTd, detTd);
+          tbody.appendChild(tr);
+        }
+
+        result.classList.remove("hidden");
+        status.textContent = "Done.";
+      } catch (err) {
+        errorText.textContent = err.message;
+        errorBox.classList.remove("hidden");
+        status.textContent = "Failed.";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</main>
+</body>
+</html>
