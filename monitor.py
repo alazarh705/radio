@@ -25,6 +25,7 @@ CHUNK_BYTES = CHUNK_SAMPLES * 2  # 16-bit = 2 bytes/sample
 # Evidence clip: ~10 s before the ad start and ~20 s after (~30 s total).
 CLIP_SECONDS_BEFORE = 10.0
 CLIP_SECONDS_AFTER = 20.0
+MAX_DIAGNOSTIC_MATCHES = 10
 
 
 class StationMonitor(threading.Thread):
@@ -44,6 +45,8 @@ class StationMonitor(threading.Thread):
         self.last_match_time = 0.0
         self.ffmpeg_proc = None
         self._lock = threading.Lock()
+        self._check_lock = threading.Lock()
+        self.latest_check = None
 
         self.buffer_samples = np.zeros(0, dtype=np.float64)
         # det_id -> {"target_end", "chunks": [bytes], "path", "start_utc"}
@@ -185,6 +188,30 @@ class StationMonitor(threading.Thread):
 
         buffer_duration = len(buf) / SAMPLE_RATE
         station_id = int(self.station["id"])
+        checked_at_utc = datetime.now(timezone.utc).isoformat()
+        candidates = []
+        for res in results[:MAX_DIAGNOSTIC_MATCHES]:
+            ad = self.db.get_ad(res.ad_id)
+            if not ad:
+                continue
+            candidates.append({
+                "ad_name": ad["name"],
+                "reference_hashes": self.matcher.ad_hash_count.get(res.ad_id, 0),
+                "matched_hashes": res.matched_count,
+                "confidence": res.confidence,
+                "offset_seconds": res.offset_diff_seconds,
+                "threshold_met": self.matcher.is_detection(res.matched_count),
+            })
+        check_details = {
+            "checked_at_utc": checked_at_utc,
+            "buffer_seconds": buffer_duration,
+            "fingerprint_hash_count": len(buffer_hashes),
+            "sensitivity": self.matcher.sensitivity,
+            "candidate_count": len(results),
+            "candidates": candidates,
+        }
+        with self._check_lock:
+            self.latest_check = check_details
 
         for res in results:
             if not self.matcher.is_detection(res.matched_count):
@@ -228,8 +255,18 @@ class StationMonitor(threading.Thread):
                 % (ad["name"], res.matched_count, res.confidence, earliest_iso)
             )
 
-        self.last_check_utc = datetime.now(timezone.utc).isoformat()
+        self.last_check_utc = checked_at_utc
         self._save_status()
+
+    def get_latest_check(self):
+        with self._check_lock:
+            if self.latest_check is None:
+                return None
+            details = self.latest_check.copy()
+            details["candidates"] = [
+                candidate.copy() for candidate in self.latest_check["candidates"]
+            ]
+            return details
 
     # ------------------------------------------------------------ evidence clip
     def _schedule_clip(self, det_id, detected_at_utc, ad):

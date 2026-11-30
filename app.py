@@ -455,67 +455,245 @@ elif page == "Monitor":
             db.clear_status(sid)
         st.success("Stopped %d station(s)." % len(sel_stations))
 
-    # Keep the live table current: reload the page every 3 s while a station
-    # is running. No custom JS frontend is needed.
     any_running = any(m.is_alive() for m in monitors.values())
-    if any_running:
-        st.components.v1.html("<meta http-equiv='refresh' content='3'>", height=0)
+    active_stations = [
+        s for s in stations
+        if monitors.get(int(s["id"])) and monitors[int(s["id"])].is_alive()
+    ]
 
-    st.subheader("Live status")
-    status_rows = []
-    for s in stations:
-        sid = int(s["id"])
-        m = monitors.get(sid)
-        st_row = db.get_status(sid)
-        alive = m is not None and m.is_alive()
-        connected = bool(st_row["connected"]) if st_row else False
-        status_rows.append({
-            "Station": s["name"],
-            "Running": "Yes" if alive else "No",
-            "Connected": "Yes" if connected else "No",
-            "Seconds processed": round(float(st_row["seconds_processed"]) if st_row else 0.0, 1),
-            "Last check (UTC)": (st_row["last_check_utc"] or "-") if st_row else "-",
-        })
-    if status_rows:
-        st.dataframe(pd.DataFrame(status_rows), use_container_width=True, hide_index=True)
+    st.subheader("Live stream and fingerprint check")
+    if active_stations:
+        live_station = st.selectbox(
+            "Station to listen to and inspect",
+            options=[int(s["id"]) for s in active_stations],
+            format_func=lambda x: _station_label(db.get_station(x)),
+            key="live_monitor_station",
+        )
+        selected_station = db.get_station(live_station)
+        st.audio(selected_station["stream_url"])
+        st.caption(
+            "Browser playback connects to the station stream separately; "
+            "fingerprint checks use the monitor's own rolling audio buffer."
+        )
     else:
-        st.info("No stations registered.")
+        live_station = None
+        st.info("Start monitoring a station to listen and inspect its checks.")
 
-    st.subheader("Live detections (latest 50)")
-    recent = db.get_detections(limit=50)
-    if recent:
-        rows = []
-        for r in recent:
-            local = utc_to_local(r["detected_at_utc"])
-            rows.append({
-                "id": r["id"],
-                "Station": r["station_name"],
-                "Ad": r["ad_name"],
-                "Detected (local)": local.strftime("%Y-%m-%d %H:%M:%S"),
-                "Confidence": round(float(r["confidence"]), 3),
-                "Matched hashes": r["matched_hash_count"],
-                "Clip": os.path.basename(r["clip_path"]) if r["clip_path"] else "",
-            })
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-        play_opts = [r for r in recent if r["clip_path"] and os.path.exists(r["clip_path"])]
-        if play_opts:
-            sel_play = st.selectbox(
-                "Play clip for detection",
-                options=[None] + [r["id"] for r in play_opts],
-                format_func=lambda x: "Choose a detection" if x is None else (
-                    "#%d %s on %s" % (
-                        x,
-                        next(r["ad_name"] for r in play_opts if r["id"] == x),
-                        next(r["station_name"] for r in play_opts if r["id"] == x),
-                    )
-                ),
+    @st.fragment(run_every="3s" if any_running else None)
+    def render_live_monitor():
+        st.subheader("Live status")
+        status_rows = []
+        for station_row in stations:
+            sid = int(station_row["id"])
+            monitor = monitors.get(sid)
+            status = db.get_status(sid)
+            alive = monitor is not None and monitor.is_alive()
+            connected = alive and bool(status["connected"]) if status else False
+            check = monitor.get_latest_check() if monitor else None
+            configured_ads = (
+                ", ".join(ad["name"] for ad in monitor.ads)
+                if monitor else "-"
             )
-            if st.button("Play selected clip", use_container_width=True, disabled=(sel_play is None)):
-                path = next(r["clip_path"] for r in play_opts if r["id"] == sel_play)
-                st.audio(path)
-    else:
-        st.info("No detections yet.")
+            status_rows.append({
+                "Station": station_row["name"],
+                "Stream URL": station_row["stream_url"],
+                "Running": "Yes" if alive else "No",
+                "Connected": "Yes" if connected else "No",
+                "Ads to look for": configured_ads,
+                "Sensitivity (active)": (
+                    monitor.matcher.sensitivity if monitor else "-"
+                ),
+                "Seconds processed": round(
+                    float(status["seconds_processed"]) if status else 0.0, 1
+                ),
+                "Last check (UTC)": (
+                    check["checked_at_utc"] if check else
+                    (status["last_check_utc"] or "-") if status else "-"
+                ),
+                "Audio window (s)": (
+                    round(check["buffer_seconds"], 1) if check else "-"
+                ),
+                "Fingerprint hashes": (
+                    check["fingerprint_hash_count"] if check else "-"
+                ),
+                "Candidate ads": (
+                    check["candidate_count"] if check else "-"
+                ),
+            })
+        if status_rows:
+            st.dataframe(pd.DataFrame(status_rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("No stations registered.")
+
+        st.subheader("Station details")
+        if not stations:
+            st.info("Add a station to see its monitoring details.")
+        for station_row in stations:
+            sid = int(station_row["id"])
+            monitor = monitors.get(sid)
+            status = db.get_status(sid)
+            alive = monitor is not None and monitor.is_alive()
+            connected = alive and bool(status["connected"]) if status else False
+            state_label = "Running" if alive else "Stopped"
+            connection_label = "Connected" if connected else "Disconnected"
+            with st.expander(
+                "%s — %s / %s" % (
+                    station_row["name"], state_label, connection_label
+                ),
+                expanded=(sid == live_station),
+            ):
+                st.write("**Stream URL:** %s" % station_row["stream_url"])
+                if monitor:
+                    configured_ads = [ad["name"] for ad in monitor.ads]
+                    st.write(
+                        "**Ads to look for:** %s"
+                        % (", ".join(configured_ads) if configured_ads else "None")
+                    )
+                    st.write(
+                        "**Sensitivity active:** %d minimum matched hashes"
+                        % monitor.matcher.sensitivity
+                    )
+                else:
+                    st.write("**Ads to look for:** Not currently monitored")
+                    st.write("**Sensitivity active:** Not currently monitored")
+
+                if status:
+                    st.write(
+                        "**Total audio processed:** %.1f seconds"
+                        % float(status["seconds_processed"])
+                    )
+                    st.write(
+                        "**Last check (UTC):** %s"
+                        % (status["last_check_utc"] or "Not checked yet")
+                    )
+
+                check = monitor.get_latest_check() if monitor else None
+                if not check:
+                    st.info("No fingerprint check is available yet.")
+                    continue
+
+                metrics = st.columns(4)
+                metrics[0].metric(
+                    "Audio window", "%.1f s" % check["buffer_seconds"]
+                )
+                metrics[1].metric(
+                    "Fingerprint hashes",
+                    format(check["fingerprint_hash_count"], ","),
+                )
+                metrics[2].metric("Candidate ads", check["candidate_count"])
+                metrics[3].metric("Sensitivity", check["sensitivity"])
+
+                if check["candidates"]:
+                    candidate_rows = [{
+                        "Ad": candidate["ad_name"],
+                        "Reference hashes": candidate["reference_hashes"],
+                        "Matched hashes": candidate["matched_hashes"],
+                        "Confidence": round(candidate["confidence"], 3),
+                        "Offset (s)": round(candidate["offset_seconds"], 2),
+                        "Threshold": (
+                            "Met" if candidate["threshold_met"] else "Not met"
+                        ),
+                    } for candidate in check["candidates"]]
+                    st.dataframe(
+                        pd.DataFrame(candidate_rows),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No ad candidates matched this station's latest audio window.")
+
+        st.subheader("Latest fingerprint check")
+        if live_station is not None:
+            monitor = monitors.get(live_station)
+            check = monitor.get_latest_check() if monitor else None
+            if check is None:
+                st.info("Waiting for the first fingerprint check.")
+            else:
+                details = st.columns(4)
+                details[0].metric("Audio window", "%.1f s" % check["buffer_seconds"])
+                details[1].metric(
+                    "Fingerprint hashes",
+                    format(check["fingerprint_hash_count"], ","),
+                )
+                details[2].metric("Candidate ads", check["candidate_count"])
+                details[3].metric("Sensitivity", check["sensitivity"])
+                st.caption(
+                    "Last checked (UTC): %s" % check["checked_at_utc"]
+                )
+
+                candidates = check["candidates"]
+                if candidates:
+                    candidate_rows = [{
+                        "Ad": candidate["ad_name"],
+                        "Reference hashes": candidate["reference_hashes"],
+                        "Matched hashes": candidate["matched_hashes"],
+                        "Confidence": round(candidate["confidence"], 3),
+                        "Offset (s)": round(candidate["offset_seconds"], 2),
+                        "Threshold": (
+                            "Met" if candidate["threshold_met"] else "Not met"
+                        ),
+                    } for candidate in candidates]
+                    st.dataframe(
+                        pd.DataFrame(candidate_rows),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                    if check["candidate_count"] > len(candidates):
+                        st.caption(
+                            "Showing the top %d of %d candidate ads."
+                            % (len(candidates), check["candidate_count"])
+                        )
+                else:
+                    st.info("No registered ad fingerprints matched this audio window.")
+
+        st.subheader("Live detections (latest 50)")
+        recent = db.get_detections(limit=50)
+        if recent:
+            rows = []
+            for detection in recent:
+                local = utc_to_local(detection["detected_at_utc"])
+                rows.append({
+                    "id": detection["id"],
+                    "Station": detection["station_name"],
+                    "Ad": detection["ad_name"],
+                    "Detected (local)": local.strftime("%Y-%m-%d %H:%M:%S"),
+                    "Confidence": round(float(detection["confidence"]), 3),
+                    "Matched hashes": detection["matched_hash_count"],
+                    "Clip": (
+                        os.path.basename(detection["clip_path"])
+                        if detection["clip_path"] else ""
+                    ),
+                })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            play_opts = [
+                detection for detection in recent
+                if detection["clip_path"] and os.path.exists(detection["clip_path"])
+            ]
+            if play_opts:
+                sel_play = st.selectbox(
+                    "Play clip for detection",
+                    options=[None] + [detection["id"] for detection in play_opts],
+                    format_func=lambda x: "Choose a detection" if x is None else (
+                        "#%d %s on %s" % (
+                            x,
+                            next(d["ad_name"] for d in play_opts if d["id"] == x),
+                            next(d["station_name"] for d in play_opts if d["id"] == x),
+                        )
+                    ),
+                )
+                if st.button(
+                    "Play selected clip",
+                    use_container_width=True,
+                    disabled=(sel_play is None),
+                ):
+                    path = next(
+                        d["clip_path"] for d in play_opts if d["id"] == sel_play
+                    )
+                    st.audio(path)
+        else:
+            st.info("No detections yet.")
+
+    render_live_monitor()
 
 
 # ============================================================== 4. DETECTIONS

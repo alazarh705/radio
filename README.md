@@ -7,7 +7,7 @@ for Amharic or any other language), and records the exact time it was heard.
 ## Tech stack
 
 - Python 3.10+
-- [Streamlit] web UI (chosen over Flask: file uploads, tables, CSV download and
+- [Streamlit] 1.37+ web UI (chosen over Flask: file uploads, tables, CSV download and
   the audio player come built-in; a Flask version would need templates, form
   handling, AJAX polling and a separate background worker)
 - ffmpeg (already on PATH) - decodes streams/files to raw mono 16-bit PCM at
@@ -81,9 +81,17 @@ monitoring**.
 
 Each station runs in its own background daemon thread so the UI stays
 responsive and several stations can be monitored at once. The live status table
-shows connected/disconnected, seconds of audio processed and last check time.
-The live detections table updates as detections happen (the page auto-refreshes
-every 3 s while monitoring).
+shows every registered station, its stream URL, running/connection state,
+configured ads, active sensitivity, processed audio duration, latest check,
+and fingerprint/candidate counts. Expand a station under **Station details**
+to see its full configuration and latest candidate matches.
+The Monitor page includes a browser player for a selected active station and
+the latest fingerprint check: rolling audio-window duration, generated hash
+count, candidate ad match counts/confidence, and whether each candidate meets
+the sensitivity threshold. The browser player opens its own connection to the
+station stream; fingerprint checks use the monitor's separate audio buffer.
+Status, fingerprint checks, and live detections refresh every 3 seconds while
+monitoring without restarting the player.
 
 ### 4. Detections
 Table of all detections: station, ad name, detected date/time (shown in local
